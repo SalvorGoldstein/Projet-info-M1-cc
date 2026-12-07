@@ -4,6 +4,7 @@
 #include <cmath>
 #include <fstream>
 #include <string>
+#include <filesystem>
 
 
 //############################ Constant definition ##################################
@@ -40,12 +41,12 @@ private:
     }
 
 public:
-    Lattice(int N_, double dx_, double a_) {
+    Lattice(int N_, double dx_, double a_ = 1.0) {
         N  = N_;
         dx = dx_;
         phi.resize(N * N * N, 0.0);
         dphi.resize(N * N * N, 0.0);
-        a.resize(N*N*N,1.0);
+        a.resize(N * N * N, a_);
     }
 
     void initstate(double phi_i, double sigma, unsigned seed) {
@@ -55,9 +56,10 @@ public:
         for (auto& v : dphi) v = 0.0;
     }
 
+    int size() const { return N; }
     void setvalue(int i, int j, int k, double value) { phi[idx(i, j, k)] = value; }
     double getvalue(int i, int j, int k) const       { return phi[idx(i, j, k)]; }
-    double geta(int i, int j, int k) const           { return a[idx(i, j, k)]; }   
+    double geta(int i, int j, int k) const           { return a[idx(i, j, k)]; }
 
     double laplacian(int i, int j, int k) const {
         double c = phi[idx(i, j, k)];
@@ -67,20 +69,24 @@ public:
         return (s - 6.0 * c) / (dx * dx);
     }
 
+    // (grad phi)^2 / a^2, average of forward and backward differences
+    // (consistent with the 7-point laplacian)
     double grad2(int i, int j, int k) const {
-        double gx = (phi[idx(i+1, j, k)] - phi[idx(i-1, j, k)]) / (2.0 * dx);
-        double gy = (phi[idx(i, j+1, k)] - phi[idx(i, j-1, k)]) / (2.0 * dx);
-        double gz = (phi[idx(i, j, k+1)] - phi[idx(i, j, k-1)]) / (2.0 * dx);
-        return (gx * gx + gy * gy + gz * gz)/(a[idx(i, j, k)]*a[idx(i, j, k)]);
+        int c = idx(i, j, k);
+        const int nb[6] = { idx(i+1, j, k), idx(i-1, j, k),
+                            idx(i, j+1, k), idx(i, j-1, k),
+                            idx(i, j, k+1), idx(i, j, k-1) };
+        double sum = 0.0;
+        for (int n : nb) sum += (phi[n] - phi[c]) * (phi[n] - phi[c]);
+        return sum / (2.0 * dx * dx * a[c] * a[c]);
     }
 
-    
     double rho(int i, int j, int k) const {
         int c = idx(i, j, k);
         return 0.5 * dphi[c] * dphi[c] + 0.5 * grad2(i, j, k) + Vphi(phi[c]);
     }
 
-    friend double H(const Lattice& s,int i,int j ,int k );
+    friend double H(const Lattice& s, int i, int j, int k);
     friend void system(const Lattice& s, Lattice& d);
     friend void rk4(Lattice& s, double dt, void (*f)(const Lattice&, Lattice&));
 };
@@ -88,11 +94,8 @@ public:
 
 
 //############################ Function definition ##################################
- Hloc(const Lattice& s,int i , int j , int j){
-    int c = s.idx(i, j, k);
-    double rho;
-    rho= 0.5 * s.dphi[c] * s.dphi[c]+ 0.5 * s.grad2(i, j, k)+ Vphi(s.phi[c]);
-    return std::sqrt(rho / (3.0 * Mpl * Mpl));
+double H(const Lattice& s, int i, int j, int k){
+    return std::sqrt(s.rho(i, j, k) / (3.0 * Mpl * Mpl));
 }
 
 void system(const Lattice& s, Lattice& d){
@@ -100,43 +103,41 @@ void system(const Lattice& s, Lattice& d){
         for (int j = 0; j < s.N; ++j)
             for (int k = 0; k < s.N; ++k) {
                 int c = s.idx(i, j, k);
-                d.phi[c] = -3.0 * H(s,i,j,k) * s.dphi[c] + s.laplacian(i, j, k) / (s.a[c] * s.a[c]) - dVphi(s.phi[c]);
-                d.a[c] = s.a[c] * H(s,i,j,k);
+                double h = H(s, i, j, k);
+                d.phi[c]  = s.dphi[c];
+                d.dphi[c] = -3.0 * h * s.dphi[c]
+                          + s.laplacian(i, j, k) / (s.a[c] * s.a[c])
+                          - dVphi(s.phi[c]);
+                d.a[c]    = s.a[c] * h;
             }
 }
 
-void rk4(Lattice& s, double dt, void (*f)(const Lattice&, Lattice&)){ //made with claude I refuse to tauch this or to think about this.
-    Lattice k1(s.N, s.dx), k2(s.N, s.dx), k3(s.N, s.dx), k4(s.N, s.dx);
-    Lattice t2(s.N, s.dx), t3(s.N, s.dx), t4(s.N, s.dx);
-    size_t n = s.phi.size();
+void rk4(Lattice& s, double dt, void (*f)(const Lattice&, Lattice&)){
+    Lattice k1 = s, k2 = s, k3 = s, k4 = s, tmp = s;
+    const size_t n = s.phi.size();
+
+    // out = s + h * k
+    auto stage = [&](Lattice& out, const Lattice& k, double h) {
+        for (size_t c = 0; c < n; ++c) {
+            out.phi[c]  = s.phi[c]  + h * k.phi[c];
+            out.dphi[c] = s.dphi[c] + h * k.dphi[c];
+            out.a[c]    = s.a[c]    + h * k.a[c];
+        }
+    };
 
     f(s, k1);
-    for (size_t c = 0; c < n; ++c) {
-        t2.phi[c]  = s.phi[c]  + 0.5 * dt * s.dphi[c];
-        t2.dphi[c] = s.dphi[c] + 0.5 * dt * k1.phi[c];
-    }
-    t2.a = s.a + 0.5 * dt * k1.a;
+    stage(tmp, k1, 0.5 * dt);
+    f(tmp, k2);
+    stage(tmp, k2, 0.5 * dt);
+    f(tmp, k3);
+    stage(tmp, k3, dt);
+    f(tmp, k4);
 
-    f(t2, k2);
     for (size_t c = 0; c < n; ++c) {
-        t3.phi[c]  = s.phi[c]  + 0.5 * dt * t2.dphi[c];
-        t3.dphi[c] = s.dphi[c] + 0.5 * dt * k2.phi[c];
+        s.phi[c]  += dt / 6.0 * (k1.phi[c]  + 2.0 * k2.phi[c]  + 2.0 * k3.phi[c]  + k4.phi[c]);
+        s.dphi[c] += dt / 6.0 * (k1.dphi[c] + 2.0 * k2.dphi[c] + 2.0 * k3.dphi[c] + k4.dphi[c]);
+        s.a[c]    += dt / 6.0 * (k1.a[c]    + 2.0 * k2.a[c]    + 2.0 * k3.a[c]    + k4.a[c]);
     }
-    t3.a = s.a + 0.5 * dt * k2.a;
-
-    f(t3, k3);
-    for (size_t c = 0; c < n; ++c) {
-        t4.phi[c]  = s.phi[c]  + dt * t3.dphi[c];
-        t4.dphi[c] = s.dphi[c] + dt * k3.phi[c];
-    }
-    t4.a = s.a + dt * k3.a;
-
-    f(t4, k4);
-    for (size_t c = 0; c < n; ++c) {
-        s.phi[c]  += dt / 6.0 * (s.dphi[c] + 2.0 * t2.dphi[c] + 2.0 * t3.dphi[c] + t4.dphi[c]);
-        s.dphi[c] += dt / 6.0 * (k1.phi[c] + 2.0 * k2.phi[c] + 2.0 * k3.phi[c] + k4.phi[c]);
-    }
-    s.a += dt / 6.0 * (k1.a + 2.0 * k2.a + 2.0 * k3.a + k4.a);
 }
 //###################################################################################
 
@@ -145,28 +146,30 @@ int main(){
     const double dx = 0.25;
     const double dt = 0.2 * dx;
     const int size = 64;
-    double t = 300.0;
-    int STEPS = 12000 ;
+    const int STEPS = 12000;
     Lattice inflaton(size, dx);
     inflaton.initstate(2.0 * Lambda, 0.1 * Lambda, 42);
 
+    std::filesystem::create_directories("data");
     std::ofstream timefile("data/time.dat");
 
     for (int step = 0; step <= STEPS; ++step) {
-        if (step % 100 == 0)                                                       
-            std::cout << "etapes: " << step << " sur " << STEPS << "\n";
-        t = step * dt;
+        double t = step * dt;
         if (step % 100 == 0) {
+            std::cout << "etapes: " << step << " sur " << STEPS << std::endl;
             std::ofstream phi("data/phi" + std::to_string(step) + ".dat");
+            double Hsum = 0.0, asum = 0.0;
             for (int i = 0; i < size; ++i)
                 for (int j = 0; j < size; ++j)
-                    for (int k = 0; k < size; ++k)
+                    for (int k = 0; k < size; ++k) {
                         phi << i << " " << j << " " << k << " " << inflaton.getvalue(i, j, k)
-                            << " " << inflaton.rho(i, j, k) << "\n";             
-            phi.close();
-            timefile << t << " " << H(inflaton) << " " << inflaton.geta() << "\n"; 
+                            << " " << inflaton.rho(i, j, k) << "\n";
+                        Hsum += H(inflaton, i, j, k);
+                        asum += inflaton.geta(i, j, k);
+                    }
+            const double V = static_cast<double>(size) * size * size;
+            timefile << t << " " << Hsum / V << " " << asum / V << std::endl;
         }
-        rk4(inflaton, dt, system);
+        if (step < STEPS) rk4(inflaton, dt, system);
     }
-    timefile.close();
 }
