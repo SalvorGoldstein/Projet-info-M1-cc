@@ -31,7 +31,7 @@ class Lattice {
 private:
     int N;
     double dx;
-    double a;
+    std::vector<double> a;
     std::vector<double> phi;
     std::vector<double> dphi;
 
@@ -40,12 +40,12 @@ private:
     }
 
 public:
-    Lattice(int N_, double dx_) {
+    Lattice(int N_, double dx_, double a_) {
         N  = N_;
         dx = dx_;
-        a  = 1.0;
         phi.resize(N * N * N, 0.0);
         dphi.resize(N * N * N, 0.0);
+        a.resize(N*N*N,1.0);
     }
 
     void initstate(double phi_i, double sigma, unsigned seed) {
@@ -53,12 +53,11 @@ public:
         std::normal_distribution<double> noise(0.0, sigma);
         for (auto& v : phi)  v = phi_i + noise(gen);
         for (auto& v : dphi) v = 0.0;
-        a = 1.0;
     }
 
     void setvalue(int i, int j, int k, double value) { phi[idx(i, j, k)] = value; }
     double getvalue(int i, int j, int k) const       { return phi[idx(i, j, k)]; }
-    double geta() const                              { return a; }   // added: scale factor, written to time.dat
+    double geta(int i, int j, int k) const           { return a[idx(i, j, k)]; }   
 
     double laplacian(int i, int j, int k) const {
         double c = phi[idx(i, j, k)];
@@ -72,16 +71,16 @@ public:
         double gx = (phi[idx(i+1, j, k)] - phi[idx(i-1, j, k)]) / (2.0 * dx);
         double gy = (phi[idx(i, j+1, k)] - phi[idx(i, j-1, k)]) / (2.0 * dx);
         double gz = (phi[idx(i, j, k+1)] - phi[idx(i, j, k-1)]) / (2.0 * dx);
-        return gx * gx + gy * gy + gz * gz;
+        return (gx * gx + gy * gy + gz * gz)/(a[idx(i, j, k)]*a[idx(i, j, k)]);
     }
 
-    // added: energy density at one site, paper Eq. (4), written to the data files
+    
     double rho(int i, int j, int k) const {
         int c = idx(i, j, k);
         return 0.5 * dphi[c] * dphi[c] + 0.5 * grad2(i, j, k) + Vphi(phi[c]);
     }
 
-    friend double H(const Lattice& s);
+    friend double H(const Lattice& s,int i,int j ,int k );
     friend void system(const Lattice& s, Lattice& d);
     friend void rk4(Lattice& s, double dt, void (*f)(const Lattice&, Lattice&));
 };
@@ -89,28 +88,21 @@ public:
 
 
 //############################ Function definition ##################################
-double H(const Lattice& s){
-    double sum = 0.0;
-    for (int i = 0; i < s.N; ++i)
-        for (int j = 0; j < s.N; ++j)
-            for (int k = 0; k < s.N; ++k) {
-                int c = s.idx(i, j, k);
-                sum += 0.5 * s.dphi[c] * s.dphi[c]
-                     + 0.5 * s.grad2(i, j, k)
-                     + Vphi(s.phi[c]);
-            }
-    return std::sqrt(sum / (double(s.N) * s.N * s.N) / (3.0 * Mpl * Mpl));
+ Hloc(const Lattice& s,int i , int j , int j){
+    int c = s.idx(i, j, k);
+    double rho;
+    rho= 0.5 * s.dphi[c] * s.dphi[c]+ 0.5 * s.grad2(i, j, k)+ Vphi(s.phi[c]);
+    return std::sqrt(rho / (3.0 * Mpl * Mpl));
 }
 
 void system(const Lattice& s, Lattice& d){
-    double Hnow = H(s);
     for (int i = 0; i < s.N; ++i)
         for (int j = 0; j < s.N; ++j)
             for (int k = 0; k < s.N; ++k) {
                 int c = s.idx(i, j, k);
-                d.phi[c] = -3.0 * Hnow * s.dphi[c] + s.laplacian(i, j, k) / (s.a * s.a) - dVphi(s.phi[c]);
+                d.phi[c] = -3.0 * H(s,i,j,k) * s.dphi[c] + s.laplacian(i, j, k) / (s.a[c] * s.a[c]) - dVphi(s.phi[c]);
+                d.a[c] = s.a[c] * H(s,i,j,k);
             }
-    d.a = s.a * Hnow;
 }
 
 void rk4(Lattice& s, double dt, void (*f)(const Lattice&, Lattice&)){ //made with claude I refuse to tauch this or to think about this.
@@ -161,7 +153,7 @@ int main(){
     std::ofstream timefile("data/time.dat");
 
     for (int step = 0; step <= STEPS; ++step) {
-        if (step % 100 == 0)                                                       // changed: print only when saving (was every step, with endl)
+        if (step % 100 == 0)                                                       
             std::cout << "etapes: " << step << " sur " << STEPS << "\n";
         t = step * dt;
         if (step % 100 == 0) {
@@ -170,9 +162,9 @@ int main(){
                 for (int j = 0; j < size; ++j)
                     for (int k = 0; k < size; ++k)
                         phi << i << " " << j << " " << k << " " << inflaton.getvalue(i, j, k)
-                            << " " << inflaton.rho(i, j, k) << "\n";              // changed: 5th column = rho, "\n" instead of endl
+                            << " " << inflaton.rho(i, j, k) << "\n";             
             phi.close();
-            timefile << t << " " << H(inflaton) << " " << inflaton.geta() << "\n"; // changed: 3rd column = a, "\n" instead of endl
+            timefile << t << " " << H(inflaton) << " " << inflaton.geta() << "\n"; 
         }
         rk4(inflaton, dt, system);
     }
