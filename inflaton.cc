@@ -32,10 +32,7 @@ class Lattice {
 private:
     int N;
     double dx;
-    std::vector<double> a;
-    std::vector<double> phi;
-    std::vector<double> dphi;
-
+   std::vector<std::vector<double>,3> lat
     int idx(int i, int j, int k) const {
         return (((i + N) % N) * N + ((j + N) % N)) * N + ((k + N) % N);
     }
@@ -44,16 +41,16 @@ public:
     Lattice(int N_, double dx_, double a_ = 1.0) {
         N  = N_;
         dx = dx_;
-        phi.resize(N * N * N, 0.0);
-        dphi.resize(N * N * N, 0.0);
-        a.resize(N * N * N, a_);
+        lat[0].resize(N * N * N, 0.0);
+        lat[1].resize(N * N * N, 0.0);
+        lat[2].resize(N * N * N, a_);
     }
 
     void initstate(double phi_i, double sigma, unsigned seed) {
         std::mt19937 gen(seed);
         std::normal_distribution<double> noise(0.0, sigma);
-        for (auto& v : phi)  v = phi_i + noise(gen);
-        for (auto& v : dphi) v = 0.0;
+        for (auto& v : lat[0])  v = phi_i + noise(gen);
+        for (auto& v : lat[1]) v = 0.0;
     }
 
     int size() const { return N; }
@@ -146,9 +143,9 @@ int main(){
     const double dx = 0.25;
     const double dt = 0.2 * dx;
     const int size = 64;
-    const int STEPS = 12000;
+    const int STEPS = 5000;
     Lattice inflaton(size, dx);
-    inflaton.initstate(2.0 * Lambda, 0.1 * Lambda, 42);
+    inflaton.initstate(2.0 * Lambda, Lambda, 67);
 
     std::filesystem::create_directories("data");
     std::ofstream timefile("data/time.dat");
